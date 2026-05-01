@@ -1,0 +1,499 @@
+{
+  "name": "Review Generation Machine — PI Law Firm (mrceesai)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-settled-trigger",
+        "responseMode": "onReceived",
+        "responseData": "allEntries"
+      },
+      "id": "node-01",
+      "name": "GHL Webhook — Case Settled/Won",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [100, 300],
+      "notes": "Receives POST from GHL Automation when pipeline stage changes to Settled/Won. Configure the GHL webhook URL to point to this endpoint."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json["pipelineStage"]}}",
+              "operation": "equal",
+              "value2": "Settled/Won"
+            }
+          ]
+        }
+      },
+      "id": "node-02",
+      "name": "Filter: Settled/Won Stage Only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [300, 300],
+      "notes": "Only proceeds if the pipeline stage is exactly 'Settled/Won'. All other stages are ignored."
+    },
+    {
+      "parameters": {
+        "unit": "hours",
+        "amount": 3
+      },
+      "id": "node-03",
+      "name": "Wait 3 Hours (Optimal Send Window)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [500, 200],
+      "notes": "Waits 3 hours after settlement before sending first SMS. Research shows afternoon sends (2-5pm) get highest review completion rates."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"type\": \"SMS\", \"contactId\": \"{{$json.contactId}}\", \"message\": \"Hi {{$json.firstName}}, this is {{$json.assignedUser}} from {{$json.firmName}}. Congratulations on your settlement — it was truly an honor to fight for you! If you have 60 seconds, we'd be incredibly grateful if you'd share your experience on Google. It helps other families find trusted representation when they need it most. 👉 {{$json.reviewLink}} Thank you so much! 🙏\"}"
+      },
+      "id": "node-04",
+      "name": "Send SMS #1 — Congrats + Review Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [700, 200],
+      "notes": "Sends congratulations SMS with Google Review link via GHL Conversations API."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"tags\": [\"review-requested\"]}"
+      },
+      "id": "node-05",
+      "name": "Tag Contact: review-requested",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [900, 200],
+      "notes": "Applies 'review-requested' tag to the GHL contact for dashboard tracking."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"customFields\": [{\"id\": \"review_status\", \"field_value\": \"Pending\"}, {\"id\": \"review_requested_date\", \"field_value\": \"{{$now.toISO()}}\"}, {\"id\": \"review_sequence_step\", \"field_value\": \"1\"}]}"
+      },
+      "id": "node-06",
+      "name": "Update GHL: review_status = Pending",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1100, 200],
+      "notes": "Updates contact custom fields: review_status = Pending, review_requested_date = now, review_sequence_step = 1"
+    },
+    {
+      "parameters": {
+        "unit": "hours",
+        "amount": 48
+      },
+      "id": "node-07",
+      "name": "Wait 48 Hours (Review Window)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [1300, 200],
+      "notes": "Pauses for 48 hours before checking if a review was left and potentially sending follow-up."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://mybusiness.googleapis.com/v4/accounts/{{$env.GOOGLE_ACCOUNT_ID}}/locations/{{$env.GOOGLE_LOCATION_ID}}/reviews",
+        "authentication": "oAuth2",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pageSize",
+              "value": "5"
+            },
+            {
+              "name": "orderBy",
+              "value": "updateTime desc"
+            }
+          ]
+        }
+      },
+      "id": "node-08",
+      "name": "Check Google Business Reviews",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1500, 200],
+      "notes": "Fetches latest reviews from Google Business Profile API. Checks if client submitted a review in the last 48 hours."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.reviews && $json.reviews.some(r => r.reviewer && r.reviewer.displayName && new Date(r.createTime) > new Date(Date.now() - 48*60*60*1000))}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-09",
+      "name": "Review Left in Last 48h?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1700, 200],
+      "notes": "Checks if any new review was posted in the last 48 hours. If yes, marks contact as 'review-left' and closes the loop."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"tags\": [\"review-left\"]}"
+      },
+      "id": "node-10",
+      "name": "Tag: review-left + Update Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1900, 100],
+      "notes": "SUCCESS PATH: Applies review-left tag and updates review_status = 'Left' in GHL contact record."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"customFields\": [{\"id\": \"review_status\", \"field_value\": \"Left\"}, {\"id\": \"review_left_date\", \"field_value\": \"{{$now.toISO()}}\"}]}"
+      },
+      "id": "node-11",
+      "name": "Update review_status = Left",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2100, 100],
+      "notes": "Updates review_status custom field to 'Left' and records the date. Workflow ends here for review-left path."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"type\": \"SMS\", \"contactId\": \"{{$json.contactId}}\", \"message\": \"Hi {{$json.firstName}}, just wanted to follow up — your case outcome is something we're so proud of, and a quick Google review would help so many other families in similar situations find us. It only takes 60 seconds: {{$json.reviewLink}} No pressure at all — we're grateful to have served you. 😊\"}"
+      },
+      "id": "node-12",
+      "name": "Send SMS #2 — 48h Follow-Up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1900, 300],
+      "notes": "FOLLOW-UP PATH: Sends second SMS to clients who haven't left a review after 48 hours."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"tags\": [\"review-follow-up\"]}"
+      },
+      "id": "node-13",
+      "name": "Tag: review-follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2100, 300],
+      "notes": "Tags contact as 'review-follow-up' so staff know a second touch was made."
+    },
+    {
+      "parameters": {
+        "unit": "hours",
+        "amount": 24
+      },
+      "id": "node-14",
+      "name": "Wait 24 More Hours",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [2300, 300],
+      "notes": "Final 24-hour window after follow-up SMS before sending the email ask."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://mybusiness.googleapis.com/v4/accounts/{{$env.GOOGLE_ACCOUNT_ID}}/locations/{{$env.GOOGLE_LOCATION_ID}}/reviews",
+        "authentication": "oAuth2",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pageSize",
+              "value": "5"
+            },
+            {
+              "name": "orderBy",
+              "value": "updateTime desc"
+            }
+          ]
+        }
+      },
+      "id": "node-15",
+      "name": "Final Review Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2500, 300],
+      "notes": "Second check of Google Business API to see if client submitted a review after the follow-up SMS."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.reviews && $json.reviews.some(r => new Date(r.createTime) > new Date(Date.now() - 72*60*60*1000))}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-16",
+      "name": "Review Left After Follow-Up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"type\": \"Email\", \"contactId\": \"{{$json.contactId}}\", \"subject\": \"One Small Favor After Your Big Win 🏆\", \"html\": \"<p>Hi {{$json.firstName}},</p><p>Your settlement was a victory we're proud to have achieved together.</p><p>I know life gets busy after a case closes, so I'll keep this brief — would you be willing to leave us a quick Google review? Honest feedback from clients like you is how other injured families find us when they need help most.</p><p><a href='{{$json.reviewLink}}'>Click here to leave your review</a> (takes under 60 seconds)</p><p>Thank you from the bottom of our hearts,<br>{{$json.assignedUser}}<br>{{$json.firmName}}<br>{{$json.firmPhone}}</p>\"}"
+      },
+      "id": "node-17",
+      "name": "Send Final Email Ask",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2900, 400],
+      "notes": "FINAL TOUCH: Sends a personalized email if both SMS messages went unanswered."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"tags\": [\"review-no-response\"]}"
+      },
+      "id": "node-18",
+      "name": "Tag: review-no-response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [3100, 400],
+      "notes": "Final tag applied when entire sequence completes with no review. Staff can filter by this tag for personal outreach."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{$json.contactId}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"customFields\": [{\"id\": \"review_status\", \"field_value\": \"No Response\"}]}"
+      },
+      "id": "node-19",
+      "name": "Update review_status = No Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [3300, 400],
+      "notes": "Updates review_status to 'No Response' for dashboard tracking. Workflow ends."
+    }
+  ],
+  "connections": {
+    "GHL Webhook — Case Settled/Won": {
+      "main": [[{"node": "Filter: Settled/Won Stage Only", "type": "main", "index": 0}]]
+    },
+    "Filter: Settled/Won Stage Only": {
+      "main": [
+        [{"node": "Wait 3 Hours (Optimal Send Window)", "type": "main", "index": 0}],
+        []
+      ]
+    },
+    "Wait 3 Hours (Optimal Send Window)": {
+      "main": [[{"node": "Send SMS #1 — Congrats + Review Link", "type": "main", "index": 0}]]
+    },
+    "Send SMS #1 — Congrats + Review Link": {
+      "main": [[{"node": "Tag Contact: review-requested", "type": "main", "index": 0}]]
+    },
+    "Tag Contact: review-requested": {
+      "main": [[{"node": "Update GHL: review_status = Pending", "type": "main", "index": 0}]]
+    },
+    "Update GHL: review_status = Pending": {
+      "main": [[{"node": "Wait 48 Hours (Review Window)", "type": "main", "index": 0}]]
+    },
+    "Wait 48 Hours (Review Window)": {
+      "main": [[{"node": "Check Google Business Reviews", "type": "main", "index": 0}]]
+    },
+    "Check Google Business Reviews": {
+      "main": [[{"node": "Review Left in Last 48h?", "type": "main", "index": 0}]]
+    },
+    "Review Left in Last 48h?": {
+      "main": [
+        [{"node": "Tag: review-left + Update Dashboard", "type": "main", "index": 0}],
+        [{"node": "Send SMS #2 — 48h Follow-Up", "type": "main", "index": 0}]
+      ]
+    },
+    "Tag: review-left + Update Dashboard": {
+      "main": [[{"node": "Update review_status = Left", "type": "main", "index": 0}]]
+    },
+    "Send SMS #2 — 48h Follow-Up": {
+      "main": [[{"node": "Tag: review-follow-up", "type": "main", "index": 0}]]
+    },
+    "Tag: review-follow-up": {
+      "main": [[{"node": "Wait 24 More Hours", "type": "main", "index": 0}]]
+    },
+    "Wait 24 More Hours": {
+      "main": [[{"node": "Final Review Check", "type": "main", "index": 0}]]
+    },
+    "Final Review Check": {
+      "main": [[{"node": "Review Left After Follow-Up?", "type": "main", "index": 0}]]
+    },
+    "Review Left After Follow-Up?": {
+      "main": [
+        [{"node": "Tag: review-left + Update Dashboard", "type": "main", "index": 0}],
+        [{"node": "Send Final Email Ask", "type": "main", "index": 0}]
+      ]
+    },
+    "Send Final Email Ask": {
+      "main": [[{"node": "Tag: review-no-response", "type": "main", "index": 0}]]
+    },
+    "Tag: review-no-response": {
+      "main": [[{"node": "Update review_status = No Response", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "mrceesai-pi-law-firm"
+  },
+  "tags": [
+    {"name": "pi-law-firm"},
+    {"name": "review-generation"},
+    {"name": "mrceesai"},
+    {"name": "build-5"}
+  ],
+  "version": "1.0.0",
+  "description": "Build #5: Review Generation Machine for PI Law Firms. Triggers on GHL 'Settled/Won' pipeline stage, sends congratulations SMS with review request, follows up after 48 hours if no review detected, sends final email if SMS sequence unanswered. Tracks all data in GHL custom fields and dashboard."
+}
